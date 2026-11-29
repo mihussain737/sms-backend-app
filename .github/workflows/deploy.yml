@@ -16,6 +16,7 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    environment: dev
 
     steps:
       - name: Checkout source code
@@ -45,6 +46,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ secrets.AWS_REGION }}
 
+
       - name: Deploy to EC2 using SSM
         env:
           EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
@@ -55,13 +57,15 @@ jobs:
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$EC2_INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
-            --comment "Deploy Spring Boot application" \
-            --parameters "$(jq -n --arg image "$DOCKER_IMAGE:$IMAGE_TAG" \
+            --comment "Deploy Spring Boot application using Docker Compose" \
+            --parameters "$(jq -n \
+              --arg tag "$IMAGE_TAG" \
               '{commands: [
                 "set -e",
-                ("docker pull " + $image),
-                "docker rm -f sms-backend || true",
-                ("docker run -d --name sms-backend --env-file /home/ec2-user/.env -p 8080:8080 --restart unless-stopped " + $image)
+                "cd /home/ec2-user/sms-backend",
+                ("export IMAGE_TAG=" + $tag),
+                "docker compose pull sms-backend",
+                "docker compose up -d --no-deps sms-backend"
               ]}')" \
             --query "Command.CommandId" \
             --output text)
