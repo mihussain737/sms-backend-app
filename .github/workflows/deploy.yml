@@ -64,8 +64,8 @@ jobs:
                 "set -e",
                 "cd /home/ec2-user/sms-backend",
                 ("export IMAGE_TAG=" + $tag),
-                "docker compose pull sms-backend",
-                "docker compose up -d --no-deps sms-backend"
+               "docker compose pull sms-backend-prod",
+                "docker compose up -d --no-deps sms-backend-prod"
               ]}')" \
             --query "Command.CommandId" \
             --output text)
