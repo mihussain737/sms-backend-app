@@ -1,0 +1,30 @@
+# Git
+.git/
+.github/
+
+# IDE
+.idea/
+.vscode/
+.settings/
+*.iml
+
+# Build outputs
+target/
+build/
+
+# Environment variables
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Security
+*.pem
+*.key
+
+# Logs
+*.log
+
+# Documentation
+README.md
+HELP.md

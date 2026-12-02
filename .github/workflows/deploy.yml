@@ -1,24 +1,55 @@
-
-name: Build and Deploy Spring Boot App
+name: SMS CI Pipeline
 
 on:
   push:
     branches:
       - main
 
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
 permissions:
   contents: read
-  id-token: write
 
 env:
   DOCKER_IMAGE: migaming/sms-backend-app
 
 jobs:
-  build-and-deploy:
+
+  build-and-test:
     runs-on: ubuntu-latest
-    environment: dev
 
     steps:
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Grant Maven permission
+        run: chmod +x mvnw
+
+      - name: Build and test application
+        run: ./mvnw clean verify -B
+
+  docker-build-and-push:
+
+    needs: build-and-test
+
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
+    runs-on: ubuntu-latest
+
+    steps:
+
       - name: Checkout source code
         uses: actions/checkout@v4
 
@@ -28,7 +59,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Set up Docker Buildx
+      - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Build and push Docker image
@@ -37,65 +68,7 @@ jobs:
           context: .
           push: true
           tags: |
-            migaming/sms-backend-app:latest
-            migaming/sms-backend-app:${{ github.sha }}
-
-      - name: Configure AWS credentials using OIDC
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-
-
-      - name: Deploy to EC2 using SSM
-        env:
-          EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
-          IMAGE_TAG: ${{ github.sha }}
-        run: |
-          set -e
-
-          COMMAND_ID=$(aws ssm send-command \
-            --instance-ids "$EC2_INSTANCE_ID" \
-            --document-name "AWS-RunShellScript" \
-            --comment "Deploy Spring Boot application using Docker Compose" \
-            --parameters "$(jq -n \
-              --arg tag "$IMAGE_TAG" \
-              '{commands: [
-                "set -e",
-                "cd /home/ec2-user/sms-backend",
-                ("export IMAGE_TAG=" + $tag),
-               "docker compose pull sms-backend-prod",
-                "docker compose up -d --no-deps sms-backend-prod"
-              ]}')" \
-            --query "Command.CommandId" \
-            --output text)
-
-          echo "SSM Command ID: $COMMAND_ID"
-
-          for i in {1..30}; do
-            STATUS=$(aws ssm get-command-invocation \
-              --command-id "$COMMAND_ID" \
-              --instance-id "$EC2_INSTANCE_ID" \
-              --query "Status" \
-              --output text 2>/dev/null || true)
-
-            echo "Deployment status: $STATUS"
-
-            if [ "$STATUS" = "Success" ]; then
-              echo "Deployment successful!"
-              exit 0
-            fi
-
-            if [[ "$STATUS" == "Failed" || "$STATUS" == "TimedOut" || "$STATUS" == "Cancelled" ]]; then
-              aws ssm get-command-invocation \
-                --command-id "$COMMAND_ID" \
-                --instance-id "$EC2_INSTANCE_ID" \
-                --output json
-              exit 1
-            fi
-
-            sleep 5
-          done
-
-          echo "Deployment timed out."
-          exit 1
+            ${{ env.DOCKER_IMAGE }}:latest
+            ${{ env.DOCKER_IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

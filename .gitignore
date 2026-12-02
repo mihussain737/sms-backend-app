@@ -11,14 +11,20 @@ target/
 build/
 *.jar
 *.war
+!.mvn/wrapper/maven-wrapper.jar
 
-# Security & Logs
+# Environment variables
 .env
+.env.*
+!.env.example
+
+# Security
 *.pem
 *.key
+
+# Logs
 *.log
 
-# Docker
-Dockerfile
-docker-compose*
-.dockerignore
+# Operating system
+.DS_Store
+Thumbs.db
