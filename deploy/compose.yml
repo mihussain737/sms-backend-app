@@ -1,0 +1,60 @@
+services:
+
+  sms-backend:
+    image: migaming/sms-backend-app:${IMAGE_TAG:?IMAGE_TAG is required}
+    container_name: sms-backend
+    restart: unless-stopped
+
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:?Profile is required}
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:?Database URL is required}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:?Username is required}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Password is required}
+      PORT: 8080
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=50.0"
+
+    expose:
+      - "8080"
+
+    mem_limit: 512m
+
+    networks:
+      - sms-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  nginx:
+    image: nginx:stable-alpine
+    container_name: sms-nginx
+    restart: unless-stopped
+
+    ports:
+      - "80:80"
+
+    volumes:
+      - type: bind
+        source: ./nginx/nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+
+    depends_on:
+      - sms-backend
+
+    networks:
+      - sms-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  sms-network:
+    driver: bridge
