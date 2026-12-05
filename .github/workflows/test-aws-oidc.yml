@@ -1,0 +1,81 @@
+name: Test AWS OIDC and SSM
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Select deployment environment
+        required: true
+        type: choice
+        default: dev
+        options:
+          - dev
+          - uat
+          - prod
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test-aws-connection:
+    runs-on: ubuntu-latest
+
+    environment: ${{ inputs.environment }}
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      TARGET_ENV: ${{ inputs.environment }}
+
+    steps:
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Execute SSM Run Command
+        id: ssm
+        run: |
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Verify SMS deployment - $TARGET_ENV" \
+            --parameters '{"commands":[
+              "set -e",
+              "hostname",
+              "whoami",
+              "cd /opt/sms-backend",
+              "grep -E \"^(IMAGE_TAG|SPRING_PROFILES_ACTIVE)=\" .env",
+              "docker compose ps",
+              "curl -fsS -o /dev/null -w \"HTTP Status: %{http_code}\\n\" http://localhost/api/v1/students"
+            ]}' \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "Command ID: $COMMAND_ID"
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for SSM command completion
+        run: |
+          aws ssm wait command-executed \
+            --command-id "${{ steps.ssm.outputs.command_id }}" \
+            --instance-id "$EC2_INSTANCE_ID"
+
+      - name: Display command execution result
+        if: always() && steps.ssm.outputs.command_id != ''
+        run: |
+          aws ssm get-command-invocation \
+            --command-id "${{ steps.ssm.outputs.command_id }}" \
+            --instance-id "$EC2_INSTANCE_ID" \
+            --query '{
+              Status:Status,
+              ResponseCode:ResponseCode,
+              Output:StandardOutputContent,
+              Error:StandardErrorContent
+            }' \
+            --output json
