@@ -1,13 +1,11 @@
-name: SMS CI Pipeline
+name: SMS CI/CD Pipeline
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
 
   pull_request:
-    branches:
-      - main
+    branches: [main]
 
   workflow_dispatch:
 
@@ -19,7 +17,9 @@ env:
 
 jobs:
 
+  # JOB 1: BUILD AND TEST
   build-and-test:
+
     runs-on: ubuntu-latest
 
     steps:
@@ -40,22 +40,30 @@ jobs:
       - name: Build and test application
         run: ./mvnw clean verify -B
 
+
+  # JOB 2: BUILD AND PUSH DOCKER IMAGE
   docker-build-and-push:
 
     needs: build-and-test
 
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
     runs-on: ubuntu-latest
+
     steps:
+
       - name: Checkout source code
         uses: actions/checkout@v4
+
       - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
@@ -66,3 +74,142 @@ jobs:
             ${{ env.DOCKER_IMAGE }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+
+  # JOB 3: AUTOMATED DEV DEPLOYMENT
+  deploy-dev:
+
+    needs: docker-build-and-push
+
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
+    runs-on: ubuntu-latest
+
+    environment: dev
+
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: sms-deploy-dev
+      cancel-in-progress: false
+
+    env:
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+      IMAGE_TAG: ${{ github.sha }}
+
+    steps:
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Deploy application using SSM
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$IMAGE_TAG" =~ ^[a-f0-9]{40}$ ]]
+
+          SCRIPT_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${IMAGE_TAG}/deploy/deploy.sh"
+
+          PARAMETERS=$(jq -n \
+            --arg url "$SCRIPT_URL" \
+            --arg tag "$IMAGE_TAG" \
+            '{
+              commands: [
+                "set -eu",
+                "cd /opt/sms-backend",
+                ("curl -fsSL " + $url + " -o deploy.sh.tmp"),
+                "test -s deploy.sh.tmp",
+                "bash -n deploy.sh.tmp",
+                "chown ec2-user:ec2-user deploy.sh.tmp",
+                "mv deploy.sh.tmp deploy.sh",
+                ("runuser -u ec2-user -- bash deploy.sh " + $tag + " dev")
+              ],
+              executionTimeout: ["600"]
+            }')
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy SMS DEV $IMAGE_TAG" \
+            --timeout-seconds 120 \
+            --parameters "$PARAMETERS" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: $COMMAND_ID"
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for deployment completion
+        shell: bash
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 150); do
+
+            if STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --query "Status" \
+              --output text); then
+
+              echo "Attempt $attempt: $STATUS"
+
+              case "$STATUS" in
+
+                Success)
+                  echo "DEV deployment successful"
+                  exit 0
+                  ;;
+
+                Pending|InProgress|Delayed|Cancelling)
+                  ;;
+
+                *)
+                  echo "Deployment failed: $STATUS"
+                  exit 1
+                  ;;
+
+              esac
+
+            else
+              echo "Waiting for command invocation"
+            fi
+
+            sleep 5
+
+          done
+
+          echo "Deployment timed out"
+          exit 1
+
+      - name: Display deployment result
+        if: always() && steps.deploy.outputs.command_id != ''
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+        run: |
+          aws ssm get-command-invocation \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID" \
+            --query '{
+              Status:Status,
+              ResponseCode:ResponseCode,
+              Output:StandardOutputContent,
+              Error:StandardErrorContent
+            }' \
+            --output json
