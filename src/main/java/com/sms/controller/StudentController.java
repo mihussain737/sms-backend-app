@@ -55,4 +55,9 @@ public class StudentController {
         studentService.deleteStudent(id);
         return new ResponseEntity<>("Student deleted successfully", HttpStatus.OK);
     }
+
+    @GetMapping("/version")
+    public String getVersion() {
+        return "SMS Application Version 2.0";
+    }
 }
