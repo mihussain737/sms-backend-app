@@ -28,3 +28,4 @@ build/
 # Operating system
 .DS_Store
 Thumbs.db
+deploy/compose.local.yml

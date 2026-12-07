@@ -1,3 +1,16 @@
+x-backend-healthcheck: &backend-healthcheck
+  test:
+    - CMD
+    - curl
+    - -fsS
+    - --max-time
+    - "5"
+    - http://localhost:8080/actuator/health/readiness
+  interval: 10s
+  timeout: 6s
+  retries: 3
+  start_period: 60s
+
 services:
 
   sms-backend-dev:
@@ -6,6 +19,7 @@ services:
     restart: unless-stopped
     env_file:
       - .env.dev
+    healthcheck: *backend-healthcheck
     networks:
       - sms-network
 
@@ -15,6 +29,7 @@ services:
     restart: unless-stopped
     env_file:
       - .env.uat
+    healthcheck: *backend-healthcheck
     networks:
       - sms-network
 
@@ -24,6 +39,7 @@ services:
     restart: unless-stopped
     env_file:
       - .env.prod
+    healthcheck: *backend-healthcheck
     networks:
       - sms-network
 
